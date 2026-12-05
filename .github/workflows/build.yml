@@ -9,27 +9,13 @@ on:
         default: ''
 
 jobs:
-  build:
-    name: Build (${{ matrix.csa }})
+  vdr-version:
+    name: Determine VDR version
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - csa: FFdecsa
-            make_opts: ''
-          - csa: libdvbcsa
-            make_opts: 'LIBDVBCSA=1'
-
+    outputs:
+      ref: ${{ steps.vdr.outputs.ref }}
     steps:
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config gettext libssl-dev libdvbcsa-dev
-
-      - name: Determine VDR version
-        id: vdr
+      - id: vdr
         run: |
           ref='${{ inputs.vdr_ref }}'
           if [ -z "$ref" ]; then
@@ -41,13 +27,45 @@ jobs:
           fi
           [ -n "$ref" ] || { echo "Unable to determine VDR version"; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "### Building against VDR \`$ref\` (${{ matrix.csa }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Building against VDR \`$ref\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Checkout VDR ${{ steps.vdr.outputs.ref }}
+  build:
+    name: Build (${{ matrix.name }})
+    needs: vdr-version
+    runs-on: ubuntu-latest
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: FFdecsa
+            container: ''
+            make_opts: ''
+          - name: libdvbcsa
+            container: ''
+            make_opts: 'LIBDVBCSA=1'
+          # old toolchain (GNU Make 4.2.1, GCC 9) - catches Makefile portability issues
+          - name: FFdecsa, Ubuntu 20.04
+            container: 'ubuntu:20.04'
+            make_opts: ''
+
+    steps:
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          SUDO=$([ "$(id -u)" -eq 0 ] || echo sudo)
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential pkg-config gettext libssl-dev libdvbcsa-dev
+          make --version | head -n1
+          g++ --version | head -n1
+
+      - name: Checkout VDR ${{ needs.vdr-version.outputs.ref }}
         uses: actions/checkout@v4
         with:
           repository: vdr-projects/vdr
-          ref: ${{ steps.vdr.outputs.ref }}
+          ref: ${{ needs.vdr-version.outputs.ref }}
           path: vdr
 
       - name: Checkout plugin
@@ -63,6 +81,7 @@ jobs:
       - name: Build plugin
         working-directory: vdr/PLUGINS/src/dvbapi
         run: |
+          git config --global --add safe.directory "$PWD"
           INCLUDES="-I$GITHUB_WORKSPACE/vdr/include" \
             make -j"$(nproc)" VDRDIR="$GITHUB_WORKSPACE/vdr" ${{ matrix.make_opts }}
           ls -l libvdr-dvbapi.so
