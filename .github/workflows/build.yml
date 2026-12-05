@@ -1,0 +1,68 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      vdr_ref:
+        description: 'VDR tag/branch to build against (empty = latest stable release)'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    name: Build (${{ matrix.csa }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - csa: FFdecsa
+            make_opts: ''
+          - csa: libdvbcsa
+            make_opts: 'LIBDVBCSA=1'
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config gettext libssl-dev libdvbcsa-dev
+
+      - name: Determine VDR version
+        id: vdr
+        run: |
+          ref='${{ inputs.vdr_ref }}'
+          if [ -z "$ref" ]; then
+            # stable VDR releases have an even minor number (2.6.x, 2.8.x, ...)
+            ref=$(git ls-remote --tags --refs https://github.com/vdr-projects/vdr.git \
+                  | sed 's|.*refs/tags/||' \
+                  | grep -E '^[0-9]+\.[0-9]*[02468]\.[0-9]+$' \
+                  | sort -V | tail -n1)
+          fi
+          [ -n "$ref" ] || { echo "Unable to determine VDR version"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "### Building against VDR \`$ref\` (${{ matrix.csa }})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout VDR ${{ steps.vdr.outputs.ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: vdr-projects/vdr
+          ref: ${{ steps.vdr.outputs.ref }}
+          path: vdr
+
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: vdr/PLUGINS/src/dvbapi
+          fetch-depth: 0
+
+      - name: Prepare VDR headers and pkg-config
+        working-directory: vdr
+        run: make include-dir vdr.pc
+
+      - name: Build plugin
+        working-directory: vdr/PLUGINS/src/dvbapi
+        run: |
+          INCLUDES="-I$GITHUB_WORKSPACE/vdr/include" \
+            make -j"$(nproc)" VDRDIR="$GITHUB_WORKSPACE/vdr" ${{ matrix.make_opts }}
+          ls -l libvdr-dvbapi.so
